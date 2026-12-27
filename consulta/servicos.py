@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import re
@@ -6,6 +6,94 @@ from typing import Any
 
 
 class Formatador:
+    @staticmethod
+    def registrar_execucao(
+        data_hora: datetime,
+        status: str,
+        origem: str = "api",
+        diretorio: Path | None = None,
+    ) -> Path:
+        """Mantém no ledger somente falhas reais ou detectadas por fallback."""
+        if diretorio is None:
+            diretorio = Path(__file__).resolve().parent.parent / "banco"
+        diretorio.mkdir(parents=True, exist_ok=True)
+        arquivo = diretorio / "falhas.json"
+        dados = {}
+        if arquivo.exists():
+            with arquivo.open("r", encoding="utf-8") as existente:
+                dados = json.load(existente)
+
+        mes = data_hora.strftime("%Y-%m")
+        fim = data_hora + (
+            timedelta(hours=1)
+            if data_hora.hour == 23
+            else timedelta(hours=5)
+        )
+        dados_mes = dados.setdefault(mes, [])
+        inicio_texto = data_hora.strftime("%Y-%m-%d %H:%M:%S")
+        dados_mes[:] = [
+            item
+            for item in dados_mes
+            if item["inicio"] != inicio_texto
+        ]
+        if status != "sucesso":
+            dados_mes.append(
+                {
+                    "inicio": inicio_texto,
+                    "fim": fim.strftime("%Y-%m-%d %H:%M:%S"),
+                    "status": "falha",
+                    "origem": origem,
+                }
+            )
+        if not dados_mes:
+            dados.pop(mes, None)
+        dados_mes.sort(key=lambda item: item["inicio"])
+
+        with arquivo.open("w", encoding="utf-8") as saida:
+            json.dump(dados, saida, ensure_ascii=False, indent=2)
+            saida.write("\n")
+        return arquivo
+
+    @staticmethod
+    def preencher_janelas_fallback(
+        ano: int,
+        mes: int,
+        ultimo_dia: int,
+        agora: datetime,
+        horas: tuple[int, ...],
+        diretorio: Path | None = None,
+    ) -> Path:
+        """Limpa fallbacks futuros e não converte sucesso em falha."""
+        if diretorio is None:
+            diretorio = Path(__file__).resolve().parent.parent / "banco"
+        arquivo = diretorio / "falhas.json"
+        dados = {}
+        if arquivo.exists():
+            with arquivo.open("r", encoding="utf-8") as existente:
+                dados = json.load(existente)
+
+        mes_texto = f"{ano:04d}-{mes:02d}"
+        dados_mes = dados.setdefault(mes_texto, [])
+        dados_mes[:] = [
+            item
+            for item in dados_mes
+            if item.get("origem") != "fallback"
+            or datetime.strptime(
+                item["inicio"],
+                "%Y-%m-%d %H:%M:%S",
+            ).replace(tzinfo=timezone.utc) <= agora
+        ]
+        if dados_mes:
+            dados_mes.sort(key=lambda item: item["inicio"])
+            dados[mes_texto] = dados_mes
+        else:
+            dados.pop(mes_texto, None)
+
+        diretorio.mkdir(parents=True, exist_ok=True)
+        with arquivo.open("w", encoding="utf-8") as saida:
+            json.dump(dados, saida, ensure_ascii=False, indent=2)
+            saida.write("\n")
+        return arquivo
     @staticmethod
     def parser_API(dados: dict[str, Any]) -> list[dict[str, Any]]:
         """Transforma a resposta da API Redemet em uma lista por radar.
@@ -118,58 +206,140 @@ class Formatador:
     def recortar_disponibilidades(
         frames: dict[str, list[str]],
         delta: timedelta = timedelta(hours=1),
+        observacoes: list[dict[str, Any]] | None = None,
     ) -> dict[str, dict[str, dict[str, list[dict[str, str]]]]]:
         """Agrupa os períodos disponíveis por mês, radar e dia.
 
-        Uma diferença maior que ``delta`` entre frames encerra um período
-        disponível. Cada dia contém uma lista de períodos com ``inicio`` e
-        ``fim``, permitindo representar mais de uma indisponibilidade no dia.
+        Frames consecutivos formam disponibilidade. Gaps entre frames formam
+        indisponibilidade. Uma consulta válida registra indisponibilidade para
+        os radares conhecidos ausentes do retorno da API. Uma janela de consulta
+        que falhou não recebe estado no banco, permitindo ao frontend inferir
+        cinza para cobertura não contabilizada.
         """
         formato = "%Y-%m-%d %H:%M:%S"
         disponibilidades: dict[
             str, dict[str, dict[str, list[dict[str, str]]]]
         ] = {}
 
-        for radar, frames_radar in frames.items():
+        radares_observados = set(frames)
+        if observacoes:
+            for observacao in observacoes:
+                radares_observados.update(observacao.get("disponiveis", []))
+                radares_observados.update(observacao.get("indisponiveis", []))
+
+        for radar in radares_observados:
+            frames_radar = frames.get(radar, [])
             horarios = sorted(
                 {
                     datetime.strptime(frame, formato)
                     for frame in frames_radar
                 }
             )
-            if not horarios:
-                continue
 
-            inicio_periodo = horarios[0]
-            ultimo_frame = horarios[0]
-            periodos: list[tuple[datetime, datetime]] = []
+            periodos_disponiveis: list[tuple[datetime, datetime]] = []
+            periodos_indisponiveis: list[tuple[datetime, datetime]] = []
+            if horarios:
+                inicio_periodo = horarios[0]
+                ultimo_frame = horarios[0]
 
-            for horario in horarios[1:]:
-                if (
-                    horario.date() != ultimo_frame.date()
-                    or horario - ultimo_frame > delta
-                ):
-                    periodos.append((inicio_periodo, ultimo_frame))
-                    inicio_periodo = horario
-                ultimo_frame = horario
+                for horario in horarios[1:]:
+                    if (
+                        horario.date() != ultimo_frame.date()
+                        or horario - ultimo_frame > delta
+                    ):
+                        periodos_disponiveis.append((inicio_periodo, ultimo_frame))
+                        inicio_periodo = horario
+                    ultimo_frame = horario
 
-            periodos.append((inicio_periodo, ultimo_frame))
+                periodos_disponiveis.append((inicio_periodo, ultimo_frame))
 
-            for inicio, fim in periodos:
-                mes = inicio.strftime("%Y-%m")
-                dia = inicio.strftime("%d")
-                periodos_do_dia = (
-                    disponibilidades
-                    .setdefault(mes, {})
-                    .setdefault(radar, {})
-                    .setdefault(dia, [])
-                )
-                periodos_do_dia.append(
-                    {
-                        "inicio": inicio.strftime(formato),
-                        "fim": fim.strftime(formato),
-                    }
-                )
+            def adicionar_periodo(
+                inicio: datetime,
+                fim: datetime,
+                estado: str,
+            ) -> None:
+                if fim <= inicio:
+                    return
+                cursor = inicio
+                while cursor < fim:
+                    fim_cursor = datetime.combine(
+                        cursor.date() + timedelta(days=1),
+                        datetime.min.time(),
+                    )
+                    fim_parte = min(fim, fim_cursor)
+                    if fim_parte == fim_cursor and fim_parte > cursor:
+                        fim_parte -= timedelta(seconds=1)
+                    if fim_parte <= cursor:
+                        break
+                    mes = cursor.strftime("%Y-%m")
+                    dia = cursor.strftime("%d")
+                    periodos_do_dia = (
+                        disponibilidades
+                        .setdefault(mes, {})
+                        .setdefault(radar, {})
+                        .setdefault(dia, [])
+                    )
+                    periodos_do_dia.append(
+                        {
+                            "inicio": cursor.strftime(formato),
+                            "fim": fim_parte.strftime(formato),
+                            "estado": estado,
+                        }
+                    )
+                    cursor = (
+                        fim_cursor
+                        if fim >= fim_cursor
+                        else fim
+                    )
+
+            for inicio, fim in periodos_disponiveis:
+                adicionar_periodo(inicio, fim, "disponivel")
+            for inicio, fim in periodos_indisponiveis:
+                adicionar_periodo(inicio, fim, "indisponivel")
+
+            if observacoes:
+                for observacao in observacoes:
+                    if observacao.get("status") != "sucesso":
+                        continue
+                    indisponiveis = observacao.get("indisponiveis", [])
+                    if radar in indisponiveis:
+                        adicionar_periodo(
+                            datetime.strptime(
+                                observacao["inicio"],
+                                formato,
+                            ),
+                            datetime.strptime(
+                                observacao["fim"],
+                                formato,
+                            ),
+                            "indisponivel",
+                        )
+
+            for mes, dados_mes in disponibilidades.items():
+                dias = dados_mes.get(radar, {})
+                for dia, periodos in dias.items():
+                    periodos.sort(
+                        key=lambda periodo: datetime.strptime(
+                            periodo["inicio"], formato
+                        )
+                    )
+                    disponiveis = [
+                        periodo
+                        for periodo in periodos
+                        if periodo["estado"] == "disponivel"
+                    ]
+                    periodos[:] = [
+                        periodo
+                        for periodo in periodos
+                        if periodo["estado"] == "disponivel"
+                        or not any(
+                            datetime.strptime(periodo["inicio"], formato)
+                            < datetime.strptime(disponivel["fim"], formato)
+                            and datetime.strptime(periodo["fim"], formato)
+                            > datetime.strptime(disponivel["inicio"], formato)
+                            for disponivel in disponiveis
+                        )
+                    ]
 
         return disponibilidades
 
@@ -178,12 +348,17 @@ class Formatador:
         frames: dict[str, list[str]],
         diretorio: Path | None = None,
         delta: timedelta = timedelta(hours=1),
+        observacoes: list[dict[str, Any]] | None = None,
     ) -> list[Path]:
         """Atualiza os arquivos mensais de disponibilidade sem perder histórico."""
         if diretorio is None:
             diretorio = Path(__file__).resolve().parent.parent / "banco"
 
-        disponibilidades = Formatador.recortar_disponibilidades(frames, delta)
+        disponibilidades = Formatador.recortar_disponibilidades(
+            frames,
+            delta,
+            observacoes,
+        )
         if not disponibilidades:
             return []
 
@@ -217,24 +392,30 @@ class Formatador:
                     for periodo in todos_periodos:
                         inicio = datetime.strptime(periodo["inicio"], formato)
                         fim = datetime.strptime(periodo["fim"], formato)
+                        estado = periodo.get("estado", "disponivel")
                         if not periodos_mesclados:
                             periodos_mesclados.append(
                                 {
                                     "inicio": inicio.strftime(formato),
                                     "fim": fim.strftime(formato),
+                                    "estado": estado,
                                 }
                             )
                             continue
 
                         ultimo = periodos_mesclados[-1]
                         fim_ultimo = datetime.strptime(ultimo["fim"], formato)
-                        if inicio - fim_ultimo <= delta:
+                        if (
+                            inicio <= fim_ultimo
+                            and ultimo["estado"] == estado
+                        ):
                             ultimo["fim"] = max(fim_ultimo, fim).strftime(formato)
                         else:
                             periodos_mesclados.append(
                                 {
                                     "inicio": inicio.strftime(formato),
                                     "fim": fim.strftime(formato),
+                                    "estado": estado,
                                 }
                             )
 

@@ -1,6 +1,7 @@
 import argparse
 from datetime import datetime, timedelta, timezone
 from pprint import pprint
+import requests
 
 from radar import Radar
 from servicos import Formatador
@@ -31,6 +32,7 @@ def main(
         ultimo_dia_consulta = agora.day
 
     frames_por_radar: dict[str, list[str]] = {}
+    observacoes: list[dict] = []
 
     for dia in range(1, ultimo_dia_consulta + 1):
         consultas_do_dia = 0
@@ -45,14 +47,66 @@ def main(
             if not mes_anterior and data_hora > agora:
                 continue
 
-            consulta = Radar.API(
-                data_hora,
-                anima=9 if hora == 23 else 15 if hora else None,
-            )
+            try:
+                consulta = Radar.API(
+                    data_hora,
+                    anima=9 if hora == 23 else 15 if hora else None,
+                )
+            except requests.exceptions.RequestException:
+                Formatador.registrar_execucao(data_hora, "falha", "api")
+                observacoes.append(
+                    {
+                        "inicio": data_hora.strftime("%Y-%m-%d %H:%M:%S"),
+                        "fim": (
+                            data_hora + timedelta(hours=1 if hora == 23 else 5)
+                        ).strftime("%Y-%m-%d %H:%M:%S"),
+                        "status": "falha",
+                        "disponiveis": [],
+                        "indisponiveis": [],
+                    }
+                )
+                continue
+
             Formatador.atualizar_dicionario(frames_por_radar, consulta.frames)
+            status = "sucesso" if consulta.resposta_valida else "falha"
+            Formatador.registrar_execucao(data_hora, status, "api")
+            observacoes.append(
+                {
+                    "inicio": data_hora.strftime("%Y-%m-%d %H:%M:%S"),
+                    "fim": (
+                        data_hora + timedelta(hours=1 if hora == 23 else 5)
+                    ).strftime("%Y-%m-%d %H:%M:%S"),
+                    "status": status,
+                    "disponiveis": (
+                        sorted(consulta.radares_disponiveis)
+                        if consulta.resposta_valida
+                        else []
+                    ),
+                    "indisponiveis": (
+                        sorted(consulta.radares_indisponiveis)
+                        if consulta.resposta_valida
+                        else []
+                    ),
+                }
+            )
             consultas_do_dia += 1
 
         print(f"Dia {dia:02d}: {consultas_do_dia} consultas concluídas.")
+
+    Formatador.preencher_janelas_fallback(
+        ano_consulta,
+        mes_consulta,
+        ultimo_dia_consulta,
+        agora if not mes_anterior else datetime(
+            ano_consulta,
+            mes_consulta,
+            ultimo_dia_consulta,
+            23,
+            59,
+            tzinfo=timezone.utc,
+        ),
+        HORAS_CONSULTA_UTC,
+    )
 
     if not frames_por_radar:
         raise RuntimeError("A consulta do mês não retornou frames para salvar.")
@@ -63,7 +117,10 @@ def main(
     print("Indisponibilidades identificadas:")
     pprint(indisponibilidades)
 
-    arquivos = Formatador.salvar_disponibilidades_json(frames_por_radar)
+    arquivos = Formatador.salvar_disponibilidades_json(
+        frames_por_radar,
+        observacoes=observacoes,
+    )
     mes_consultado = f"{ano_consulta:04d}-{mes_consulta:02d}"
     arquivos_mes = [
         arquivo for arquivo in arquivos if arquivo.stem == mes_consultado

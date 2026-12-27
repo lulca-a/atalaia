@@ -9,13 +9,18 @@ radares meteorológicos da REDEMET.
 - Busca e navegação entre radares.
 - Identificação visual das pausas: até 1 hora em amarelo e acima de 1 hora em
   vermelho.
+- Falhas confirmadas por consulta ou fallback ficam em cinza no frontend.
 - Exportação de um relatório `.txt` com as pausas superiores a 1 hora para
   todos os radares do mês selecionado.
 - Atualização automática dos dados e publicação do site no GitHub Pages.
 
 Os períodos são calculados a partir dos horários de imagens recebidos da API.
-Uma pausa de até 1 hora é agrupada ao período de disponibilidade; uma pausa
-maior que 1 hora encerra o período.
+Gaps entre frames preservam a duração da indisponibilidade. Uma consulta válida
+classifica como indisponíveis os radares conhecidos que não aparecem no retorno
+da API. Falhas reais ficam registradas separadamente em `banco/falhas.json`;
+elas não alteram os estados disponíveis ou indisponíveis dos JSON mensais.
+O frontend usa esse ledger para desenhar apenas os períodos confirmados como
+falha em cinza.
 
 ## Executar localmente
 

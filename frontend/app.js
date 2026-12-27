@@ -31,6 +31,7 @@ const LONG_GAP_MINUTES = 60;
 let availableMonths = [];
 let radars = [];
 let activeRadar = 0;
+let failureWindows = {};
 
 function monthLabelFor(month) {
   const [year, monthNumber] = month.split("-").map(Number);
@@ -101,33 +102,115 @@ function appendGap(track, day, start, end) {
   );
 }
 
-function dailySegments(intervals) {
-  let cursor = 0;
+function splitSegmentByFallback(start, end, fallbackWindows) {
   const segments = [];
+  let cursor = start;
+  for (const window of fallbackWindows) {
+    const fallbackStart = timeOfDayMinutes(window.inicio);
+    const fallbackEnd = timeOfDayMinutes(window.fim);
+    if (fallbackEnd <= start || fallbackStart >= end) continue;
+    const overlapStart = Math.max(start, Math.min(1440, fallbackStart));
+    const overlapEnd = Math.min(end, Math.max(0, fallbackEnd));
+    if (overlapStart > cursor) {
+      segments.push({ type: "gap", start: cursor, end: overlapStart });
+    }
+    if (overlapEnd > overlapStart) {
+      segments.push({ type: "unknown", start: overlapStart, end: overlapEnd });
+    }
+    cursor = Math.max(cursor, overlapEnd);
+  }
+  if (cursor < end) segments.push({ type: "gap", start: cursor, end });
+  return segments;
+}
+
+function dailySegments(intervals, fallbackWindows = []) {
+  const baseSegments = [];
   const sortedIntervals = [...(intervals ?? [])].sort((first, second) =>
     first.inicio.localeCompare(second.inicio),
   );
 
-  for (const interval of sortedIntervals) {
-    const start = Math.max(0, Math.min(1440, timeOfDayMinutes(interval.inicio)));
-    const end = Math.max(start, Math.min(1440, timeOfDayMinutes(interval.fim)));
-    if (start > cursor) segments.push({ type: "gap", start: cursor, end: start });
-    const availableStart = Math.max(start, cursor);
-    segments.push({
-      type: "available",
-      start: availableStart,
-      end,
-      interval,
-    });
-    cursor = Math.max(cursor, end);
+  if (sortedIntervals.length === 0) {
+    if (fallbackWindows.length === 0) return [];
+    return fallbackWindows.map((window) => ({
+      type: "unknown",
+      start: Math.max(0, Math.min(1440, timeOfDayMinutes(window.inicio))),
+      end: Math.max(0, Math.min(1440, timeOfDayMinutes(window.fim))),
+    }));
   }
 
-  if (cursor < 1440) segments.push({ type: "gap", start: cursor, end: 1440 });
+  const explicitStates = sortedIntervals.every(
+    (interval) => typeof interval.estado === "string",
+  );
+  if (!explicitStates) {
+    let cursor = 0;
+    for (const interval of sortedIntervals) {
+      const start = Math.max(0, Math.min(1440, timeOfDayMinutes(interval.inicio)));
+      const end = Math.max(start, Math.min(1440, timeOfDayMinutes(interval.fim)));
+      if (start > cursor) baseSegments.push({ type: "gap", start: cursor, end: start });
+      baseSegments.push({ type: "available", start, end, interval });
+      cursor = Math.max(cursor, end);
+    }
+    if (cursor < 1440) baseSegments.push({ type: "gap", start: cursor, end: 1440 });
+  } else {
+    const normalizedIntervals = sortedIntervals.map((interval) => {
+      const start = Math.max(0, Math.min(1440, timeOfDayMinutes(interval.inicio)));
+      const end = Math.max(start, Math.min(1440, timeOfDayMinutes(interval.fim)));
+      return { interval, start, end };
+    });
+
+    let cursor = 0;
+    for (const normalized of normalizedIntervals) {
+      const { interval, start, end } = normalized;
+      if (start > cursor) baseSegments.push({ type: "gap", start: cursor, end: start });
+      if (interval.estado === "disponivel") {
+        baseSegments.push({ type: "available", start, end, interval });
+      } else if (interval.estado === "indisponivel") {
+        baseSegments.push({ type: "gap", start, end });
+      } else {
+        baseSegments.push({ type: "unknown", start, end });
+      }
+      cursor = Math.max(cursor, end);
+    }
+    if (cursor < 1440) baseSegments.push({ type: "gap", start: cursor, end: 1440 });
+  }
+
+  if (fallbackWindows.length === 0) return baseSegments;
+
+  const segments = [];
+  for (const base of baseSegments) {
+    let cursor = base.start;
+    const overlaps = fallbackWindows
+      .map((window) => ({
+        start: Math.max(base.start, Math.min(1440, timeOfDayMinutes(window.inicio))),
+        end: Math.min(base.end, Math.max(0, timeOfDayMinutes(window.fim))),
+      }))
+      .filter((overlap) => overlap.end > overlap.start)
+      .sort((first, second) => first.start - second.start);
+
+    for (const overlap of overlaps) {
+      if (overlap.start > cursor) {
+        segments.push({ ...base, start: cursor, end: overlap.start });
+      }
+      segments.push({ type: "unknown", start: overlap.start, end: overlap.end });
+      cursor = Math.max(cursor, overlap.end);
+    }
+    if (cursor < base.end) segments.push({ ...base, start: cursor, end: base.end });
+  }
   return segments;
 }
 
-function setTrackSegments(track, intervals, day) {
-  for (const segment of dailySegments(intervals)) {
+function setTrackSegments(track, intervals, day, fallbackWindows) {
+  for (const segment of dailySegments(intervals, fallbackWindows)) {
+    if (segment.type === "unknown") {
+      appendSegment(
+        track,
+        "unknown-segment",
+        segment.start,
+        segment.end,
+        `Dia ${day}: período não observado pela consulta`,
+      );
+      continue;
+    }
     if (segment.type === "gap") {
       appendGap(track, day, segment.start, segment.end);
       continue;
@@ -171,7 +254,14 @@ function renderDays(month, data) {
         ? `${dayNumber}: dia futuro, sem dados de disponibilidade`
         : `${dayNumber}: disponibilidade ao longo do dia`,
     );
-    if (!isFuture) setTrackSegments(track, data[dayNumber], dayNumber);
+    if (!isFuture) {
+      const dayFailureWindows = failureWindows
+        .filter((window) =>
+          window.status === "falha"
+          && window.inicio.slice(8, 10) === dayNumber
+        );
+      setTrackSegments(track, data[dayNumber], dayNumber, dayFailureWindows);
+    }
     item.append(label, track);
     fragment.append(item);
   }
@@ -273,7 +363,11 @@ async function loadSelectedMonth() {
 
   setStatus("Carregando disponibilidades...");
   try {
-    const monthlyFile = await getJson(`./banco/${encodeURIComponent(month)}.json`);
+    const [monthlyFile, failureFile] = await Promise.all([
+      getJson(`./banco/${encodeURIComponent(month)}.json`),
+      getJson("./banco/falhas.json").catch(() => ({ [month]: [] })),
+    ]);
+    failureWindows = failureFile[month] ?? [];
     const data = monthlyFile[month];
     radars = Object.entries(data).sort(([first], [second]) =>
       first.localeCompare(second, "pt-BR"),

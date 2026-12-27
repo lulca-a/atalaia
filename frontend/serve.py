@@ -34,6 +34,16 @@ class AtalaiaHandler(SimpleHTTPRequestHandler):
             self.send_json({"months": months})
             return
 
+        if request.path == "/banco/falhas.json":
+            failure_file = DATA_DIR / "falhas.json"
+            if not failure_file.is_file():
+                self.send_json({}, status=404)
+                return
+            with failure_file.open(encoding="utf-8") as file:
+                data = json.load(file)
+            self.send_json(data)
+            return
+
         match = re.fullmatch(r"/banco/(\d{4}-\d{2})\.json", request.path)
         if match:
             month = match.group(1)

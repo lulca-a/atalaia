@@ -7,7 +7,7 @@ from time import sleep
 from pprint import pprint,pformat
 
 todos_radares = {
-    "Almenara/MG", "Belém/PA","Boa Vista/RR", "Canguçu/RS","Cruzeiro do Sul/AC","Gama/DF", "Jaraguari/MS","Morro da Igreja/SC", "Manaus/AM",
+    "Almenara/MG", "Belém/PA","Boa Vista/RR", "Canguçu/RS","Chapada dos Guimarães/MT","Cruzeiro do Sul/AC","Gama/DF", "Jaraguari/MS","Morro da Igreja/SC", "Manaus/AM",
     "Maceió/AL","Macapá/AP", "Natal/RN","Pico do Couto/RJ","Petrolina/PE","Porto Velho/RO", "São Francisco/MG",
     "Santiago/RS","São Luís/MA","Santarém/PA","São Roque/SP","Santa Teresa/ES","Salvador/BA","Tefé/AM",
     "Três Marias/MG","Tabatinga/AM", "São Gabriel da Cachoeira/AM", "Vilhena/RO", "Rio Branco/AC"
@@ -117,6 +117,19 @@ class Radar:
             sleep(self._SLEEP_TIME)
             r = response.json()
             self.consulta = Formatador.parser_API(r)
+            self.resposta_valida = bool(self.consulta)
+            self.radares_disponiveis = {
+                radar["nome"]
+                for radar in self.consulta
+                if radar["nome"] and radar["data"]
+            }
+            nomes_conhecidos = {
+                f"Radar - {nome}"
+                for nome in todos_radares
+            }
+            self.radares_indisponiveis = (
+                nomes_conhecidos - self.radares_disponiveis
+            )
             
 
             def recortar_frames():

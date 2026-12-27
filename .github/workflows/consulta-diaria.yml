@@ -37,6 +37,27 @@ jobs:
           echo "Evento: $GITHUB_EVENT_NAME"
           python consulta/main.py
 
+      - name: Registrar fallback das janelas não executadas
+        if: failure()
+        run: |
+          python - <<'PY'
+          import sys
+          from datetime import datetime, timezone, timedelta
+          sys.path.insert(0, "consulta")
+          from servicos import Formatador
+
+          ontem = datetime.now(timezone.utc).date() - timedelta(days=1)
+          for hora in (0, 5, 10, 15, 20, 23):
+              inicio = datetime(
+                  ontem.year,
+                  ontem.month,
+                  ontem.day,
+                  hora,
+                  tzinfo=timezone.utc,
+              )
+              Formatador.registrar_execucao(inicio, "falha", "fallback")
+          PY
+
       - name: Diagnosticar e salvar JSONs
         run: |
           echo "Arquivos JSON:"
