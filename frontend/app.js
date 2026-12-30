@@ -46,11 +46,49 @@ function setStatus(message, isError = false) {
 }
 
 async function getJson(url) {
-  const response = await fetch(url);
+  const response = await fetch(url, { cache: "no-store" });
   if (!response.ok) {
     throw new Error(`Falha ao carregar os dados (${response.status}).`);
   }
   return response.json();
+}
+
+function canonicalRadarName(name) {
+  const normalized = name
+    .replace(/^\s*Radar\s*-\s*/i, "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLocaleLowerCase("pt-BR")
+    .trim();
+
+  if (
+    normalized === "santa teresa/mg" ||
+    normalized === "santa teresa/es" ||
+    normalized === "santa tereza/mg" ||
+    normalized === "santa tereza/es"
+  ) {
+    return "Radar - Santa Teresa/ES";
+  }
+  if (normalized === "sao luiz/ma" || normalized === "sao luis/ma") {
+    return "Radar - São Luís/MA";
+  }
+  return name;
+}
+
+function mergeRadarEntries(data) {
+  const merged = new Map();
+  for (const [name, radarData] of Object.entries(data)) {
+    const canonicalName = canonicalRadarName(name);
+    if (!merged.has(canonicalName)) {
+      merged.set(canonicalName, {});
+    }
+    const canonicalData = merged.get(canonicalName);
+    for (const [day, periods] of Object.entries(radarData)) {
+      const existing = canonicalData[day] ?? [];
+      canonicalData[day] = [...existing, ...periods];
+    }
+  }
+  return Object.fromEntries(merged);
 }
 
 function updateMonthOptions(selectedMonth) {
@@ -368,7 +406,7 @@ async function loadSelectedMonth() {
       getJson("./banco/falhas.json").catch(() => ({ [month]: [] })),
     ]);
     failureWindows = failureFile[month] ?? [];
-    const data = monthlyFile[month];
+    const data = mergeRadarEntries(monthlyFile[month]);
     radars = Object.entries(data).sort(([first], [second]) =>
       first.localeCompare(second, "pt-BR"),
     );

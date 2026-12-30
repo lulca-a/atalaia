@@ -1,0 +1,8 @@
+_uso único_
+- criar planilha
+- definir regras
+- alimentar com jsons passados
+
+- acessar banco
+- pegar os últimos 7 dias
+- alimentar a planilha

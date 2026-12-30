@@ -33,6 +33,7 @@ class Formatador:
             "santa teresa/es": "Radar - Santa Teresa/ES",
             "santa tereza/es": "Radar - Santa Teresa/ES",
             "sao luis/ma": "Radar - São Luís/MA",
+            "sao luiz/ma": "Radar - São Luís/MA",
         }
         if chave in aliases:
             return aliases[chave]
