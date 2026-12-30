@@ -7,6 +7,38 @@ from typing import Any
 
 class Formatador:
     @staticmethod
+    def normalizar_nome_radar(nome: Any) -> str:
+        """Normaliza nomes conhecidos para evitar páginas duplicadas."""
+        if not isinstance(nome, str):
+            return ""
+
+        possui_prefixo = bool(re.match(r"^\s*Radar\s*-\s*", nome, flags=re.I))
+        texto = re.sub(r"^\s*Radar\s*-\s*", "", nome, flags=re.I).strip()
+        chave = (
+            texto.lower()
+            .replace("ã", "a")
+            .replace("á", "a")
+            .replace("â", "a")
+            .replace("à", "a")
+            .replace("õ", "o")
+            .replace("ó", "o")
+            .replace("ô", "o")
+            .replace("í", "i")
+            .replace("ú", "u")
+            .replace("ç", "c")
+        )
+        aliases = {
+            "santa teresa/mg": "Radar - Santa Teresa/ES",
+            "santa tereza/mg": "Radar - Santa Teresa/ES",
+            "santa teresa/es": "Radar - Santa Teresa/ES",
+            "santa tereza/es": "Radar - Santa Teresa/ES",
+            "sao luis/ma": "Radar - São Luís/MA",
+        }
+        if chave in aliases:
+            return aliases[chave]
+        return f"Radar - {texto}" if possui_prefixo else texto
+
+    @staticmethod
     def registrar_execucao(
         data_hora: datetime,
         status: str,
@@ -120,7 +152,9 @@ class Formatador:
                     sigla,
                     {
                         # "id": radar.get("id"),
-                        "nome": radar.get("nome"),
+                        "nome": Formatador.normalizar_nome_radar(
+                            radar.get("nome")
+                        ),
                         "sigla": sigla,
                         "imagem": [],
                         "data": [],
@@ -159,7 +193,7 @@ class Formatador:
         
         for m in padrao.finditer(response.text):
             radares.append({
-                "nome": m.group("nome"),
+                "nome": Formatador.normalizar_nome_radar(m.group("nome")),
                 "sigla": m.group("sigla"),
                 "imagem": m.group("imagem"),
                 # "lat": float(m.group("lat")),
@@ -221,14 +255,34 @@ class Formatador:
             str, dict[str, dict[str, list[dict[str, str]]]]
         ] = {}
 
-        radares_observados = set(frames)
+        frames_normalizados: dict[str, list[str]] = {}
+        for radar, horarios in frames.items():
+            nome = Formatador.normalizar_nome_radar(radar)
+            if nome:
+                frames_normalizados.setdefault(nome, []).extend(horarios)
+
+        radares_observados = set(frames_normalizados)
         if observacoes:
             for observacao in observacoes:
-                radares_observados.update(observacao.get("disponiveis", []))
-                radares_observados.update(observacao.get("indisponiveis", []))
+                radares_observados.update(
+                    nome
+                    for nome in (
+                        Formatador.normalizar_nome_radar(radar)
+                        for radar in observacao.get("disponiveis", [])
+                    )
+                    if nome
+                )
+                radares_observados.update(
+                    nome
+                    for nome in (
+                        Formatador.normalizar_nome_radar(radar)
+                        for radar in observacao.get("indisponiveis", [])
+                    )
+                    if nome
+                )
 
         for radar in radares_observados:
-            frames_radar = frames.get(radar, [])
+            frames_radar = frames_normalizados.get(radar, [])
             horarios = sorted(
                 {
                     datetime.strptime(frame, formato)
@@ -301,7 +355,10 @@ class Formatador:
                 for observacao in observacoes:
                     if observacao.get("status") != "sucesso":
                         continue
-                    indisponiveis = observacao.get("indisponiveis", [])
+                    indisponiveis = {
+                        Formatador.normalizar_nome_radar(nome)
+                        for nome in observacao.get("indisponiveis", [])
+                    }
                     if radar in indisponiveis:
                         adicionar_periodo(
                             datetime.strptime(
@@ -374,6 +431,19 @@ class Formatador:
                 dados_mes_existentes = dados_existentes.get(mes, {})
             else:
                 dados_mes_existentes = {}
+
+            dados_mes_normalizados: dict[str, dict[str, list[dict[str, str]]]] = {}
+            for radar, dias in dados_mes_existentes.items():
+                radar_normalizado = Formatador.normalizar_nome_radar(radar)
+                if not radar_normalizado:
+                    continue
+                dias_normalizados = dados_mes_normalizados.setdefault(
+                    radar_normalizado,
+                    {},
+                )
+                for dia, periodos in dias.items():
+                    dias_normalizados.setdefault(dia, []).extend(periodos)
+            dados_mes_existentes = dados_mes_normalizados
 
             for radar, dias in dados_mes.items():
                 dias_existentes = (

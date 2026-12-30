@@ -7,6 +7,32 @@ from consulta.servicos import Formatador
 
 
 class RecortarDisponibilidadesTests(unittest.TestCase):
+    def test_normaliza_nome_sao_luis(self):
+        frames = {
+            "Radar - São Luis/MA": [
+                "2026-12-01 10:00:00",
+                "2026-12-01 10:10:00",
+            ]
+        }
+
+        dados = Formatador.recortar_disponibilidades(frames)
+
+        self.assertIn("Radar - São Luís/MA", dados["2026-12"])
+        self.assertNotIn("Radar - São Luis/MA", dados["2026-12"])
+
+    def test_normaliza_santa_teresa_para_estado_correto(self):
+        frames = {
+            "Radar - Santa Teresa/MG": [
+                "2026-12-01 10:00:00",
+                "2026-12-01 10:10:00",
+            ]
+        }
+
+        dados = Formatador.recortar_disponibilidades(frames)
+
+        self.assertIn("Radar - Santa Teresa/ES", dados["2026-12"])
+        self.assertNotIn("Radar - Santa Teresa/MG", dados["2026-12"])
+
     def test_preserva_gap_de_30_minutos(self):
         frames = {
             "Radar Teste": [
